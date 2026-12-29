@@ -1,0 +1,16 @@
+/legacy/
+/dist/
+*.exe
+*.exe~
+view[0-9].png
+view[0-9]-dark.png
+*.db
+*.db-shm
+*.db-wal
+*.log
+*.log.*
+*.csv
+!nodes.example.csv
+config.json
+*.xlsx
+/oltscan/

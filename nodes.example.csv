@@ -1,0 +1,3 @@
+﻿host,device_name,emergency_interface
+127.0.0.1,本机 IPv4,GE0/0/1
+::1,本机 IPv6,

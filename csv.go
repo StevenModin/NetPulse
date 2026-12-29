@@ -1,0 +1,108 @@
+package main
+
+import (
+	"bytes"
+	_ "embed"
+	"encoding/csv"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
+)
+
+//go:embed nodes.example.csv
+var nodeTemplate []byte
+
+func saveNodeTemplate(path string) error {
+	return os.WriteFile(path, nodeTemplate, 0o644)
+}
+
+func readCSV(r io.Reader) ([]Node, error) {
+	data, e := io.ReadAll(r)
+	if e != nil {
+		return nil, e
+	}
+	// WPS 重新保存后可能改用 GBK。按整份文件判断，避免同一文件按多种编码解读。
+	if utf8.Valid(data) {
+		data = bytes.TrimPrefix(data, []byte("\ufeff"))
+	} else {
+		if bytes.HasPrefix(data, []byte("\ufeff")) {
+			return nil, fmt.Errorf("CSV 带有 UTF-8 BOM，但内容不是有效的 UTF-8")
+		}
+		data, e = simplifiedchinese.GBK.NewDecoder().Bytes(data)
+		if e != nil || bytes.ContainsRune(data, utf8.RuneError) {
+			return nil, fmt.Errorf("CSV 编码无效，请使用 UTF-8 或 GBK")
+		}
+	}
+	reader := csv.NewReader(bytes.NewReader(data))
+	header, e := reader.Read()
+	if e != nil {
+		return nil, e
+	}
+	col := map[string]int{}
+	for i, k := range header {
+		k = strings.ToLower(strings.TrimSpace(k))
+		// 兼容旧版导出，同一字段的新旧列同时出现时按重复列处理。
+		switch k {
+		case "ip":
+			k = "host"
+		case "name":
+			k = "device_name"
+		}
+		if _, ok := col[k]; ok {
+			return nil, fmt.Errorf("重复列 %s", k)
+		}
+		col[k] = i
+	}
+	if _, ok := col["host"]; !ok {
+		return nil, fmt.Errorf("首行需要 host 列")
+	}
+	var ns []Node
+	for {
+		row, e := reader.Read()
+		if e == io.EOF {
+			break
+		}
+		if e != nil {
+			return nil, e
+		}
+		line, _ := reader.FieldPos(0)
+		get := func(key string) string {
+			if i, ok := col[key]; ok {
+				return strings.TrimSpace(row[i])
+			}
+			return ""
+		}
+		n := Node{IP: get("host"), Name: get("device_name"), Port: get("emergency_interface"), Enabled: true}
+		if e = n.normalize(); e != nil {
+			return nil, fmt.Errorf("第 %d 行 · %w", line, e)
+		}
+		ns = append(ns, n)
+	}
+	if len(ns) == 0 {
+		return nil, fmt.Errorf("CSV 无节点")
+	}
+	return ns, nil
+}
+func exportCSV(path string, rows []Row) error {
+	f, e := os.Create(path)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	w := csv.NewWriter(f)
+	w.UseCRLF = true
+	if e = w.Write([]string{"\ufeffhost", "device_name", "emergency_interface"}); e != nil {
+		return e
+	}
+	for _, r := range rows {
+		if e = w.Write([]string{r.IP, r.Name, r.Port}); e != nil {
+			return e
+		}
+	}
+	w.Flush()
+	return w.Error()
+}

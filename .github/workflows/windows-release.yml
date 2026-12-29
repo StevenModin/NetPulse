@@ -1,0 +1,38 @@
+name: Windows release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: '0'
+      GOARCH: amd64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go mod download
+      - run: go mod verify
+      - run: go test -tags mygo_nowebview ./...
+      - run: go vet -tags mygo_nowebview ./...
+      - name: Build Windows x64
+        run: ./build-exe.ps1
+      - name: Upload executable and checksum to draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $hash = (Get-FileHash NetPulse.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  NetPulse.exe" | Set-Content -Encoding ascii NetPulse.exe.sha256
+          gh release create "$env:GITHUB_REF_NAME" NetPulse.exe NetPulse.exe.sha256 THIRD-PARTY-NOTICES.txt --verify-tag --draft --title "NetPulse $env:GITHUB_REF_NAME" --generate-notes
+    permissions:
+      contents: write

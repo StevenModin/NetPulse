@@ -8,6 +8,10 @@ NetPulse 是一款轻量的桌面 Ping 监控工具。它通过 ICMP 持续检�
 
 Windows x64 用户可从 [GitHub Releases](https://github.com/StevenModin/NetPulse/releases/latest) 下载并直接运行 `NetPulse.exe`。节点、策略和事件保存在本机，无需部署服务器或单独安装数据库。
 
+![NetPulse 状态总览，12 个示例节点中 9 个在线，另有重试、断网和恢复复检各 1 个](docs/screenshots/overview.png)
+
+*状态总览将异常节点排在前面。本页所有截图均使用模拟数据，IPv4 和 IPv6 地址取自文档专用地址段。*
+
 ## 主要功能
 
 | 功能 | 你可以做什么 |
@@ -18,6 +22,36 @@ Windows x64 用户可从 [GitHub Releases](https://github.com/StevenModin/NetPul
 | 网关检测 | 共用网关中断时暂停下游探测，避免大量节点同时告警。网关恢复后自动复查所有已启用节点。 |
 | 异常日志 | 按日期、事件类型和关键词查询抖动、中断与恢复记录，追溯故障起止时间。 |
 | 通知与报表 | 通过桌面通知或 Webhook 接收断网首报、持续中断提醒和恢复消息，按指定时间汇总监控情况。 |
+
+## 界面预览
+
+<details>
+<summary>节点管理 · 批量启停探测、导入导出 CSV（暗色）</summary>
+
+![节点管理中已勾选两台核心交换机，列表展示策略绑定和应急接口](docs/screenshots/nodes.png)
+
+</details>
+
+<details>
+<summary>异常日志 · 追踪从首次超时到确认恢复的过程</summary>
+
+![异常日志按时间倒序展示重试、断网告警、恢复复检与正式恢复事件](docs/screenshots/events.png)
+
+</details>
+
+<details>
+<summary>策略管理 · 为核心设备设置探测频率和告警条件（暗色）</summary>
+
+![编辑三台设备共用的探测策略，设置超时、连续失败次数和提醒阶梯](docs/screenshots/policy.png)
+
+</details>
+
+<details>
+<summary>系统设置 · 配置接入网关、通知渠道和定时报表</summary>
+
+![系统设置展示资源与保留周期、网关连通性测试和每日两次的报表计划](docs/screenshots/settings.png)
+
+</details>
 
 ## 快速开始
 

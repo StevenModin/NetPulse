@@ -95,7 +95,7 @@ func TestExportFilteredEvents(t *testing.T) {
 		must(t, err)
 	}
 	path := filepath.Join(t.TempDir(), "events.csv")
-	must(t, exportEvents(path, m.db, retry, "node", 1, 1000))
+	must(t, exportEvents(path, m.db, retry, "node", 1, 1000, "csv"))
 	f, err := os.Open(path)
 	must(t, err)
 	defer f.Close()
@@ -103,5 +103,14 @@ func TestExportFilteredEvents(t *testing.T) {
 	must(t, err)
 	if len(rows) != logPageSize+2 || rows[1][2] != "'=node" || rows[1][6] != "a,b" {
 		t.Fatal(len(rows))
+	}
+	logPath := filepath.Join(t.TempDir(), "events.log")
+	must(t, exportEvents(logPath, m.db, retry, "node", 1, 1000, "log"))
+	content, err := os.ReadFile(logPath)
+	must(t, err)
+	lines := strings.Split(strings.TrimSuffix(string(content), "\n"), "\n")
+	if len(lines) != len(rows)-1 || !strings.HasPrefix(lines[0], rows[1][0]+" ["+labels[retry]+"]") ||
+		!strings.Contains(lines[0], `节点="=node"`) || !strings.Contains(lines[0], `详情="a,b"`) {
+		t.Fatal(lines[0])
 	}
 }

@@ -79,6 +79,24 @@ func TestLogPagination(t *testing.T) {
 	check(1, 1, "node-125")
 	click("正式恢复")
 	check(0, 0, "共 0 条  ·  每页 100 条")
+	for _, label := range []string{"导出 CSV", "导出 LOG", "清空日志"} {
+		if b, ok := v.AccessByRole(ui.RoleButton, label); !ok || b.Bounds.X+b.Bounds.W > 1100 {
+			t.Fatalf("%s: %+v", label, b)
+		}
+	}
+	click("断网告警")
+	click("清空日志")
+	click("取消")
+	click("查询 / 刷新")
+	check(1, 1, "node-125")
+	click("清空日志")
+	click("确认清空全部")
+	check(0, 0, "已清空全部异常日志")
+	all, err := history(m.db, "", "", 0, 1<<62, 1)
+	must(t, err)
+	if all.Total != 0 {
+		t.Fatalf("剩余 %d 条异常日志", all.Total)
+	}
 }
 
 func TestPolicyActions(t *testing.T) {

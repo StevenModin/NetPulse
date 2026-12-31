@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"database/sql"
 	_ "embed"
@@ -110,7 +111,7 @@ func exportCSV(path string, rows []Row) error {
 	return w.Error()
 }
 
-func exportEvents(path string, db *sql.DB, kind, q string, from, to int64) error {
+func exportEvents(path string, db *sql.DB, kind, q string, from, to int64, format string) error {
 	filter, args := eventFilter(kind, q, from, to)
 	rows, err := db.Query("SELECT data"+filter+" ORDER BY at DESC,id DESC", args...)
 	if err != nil {
@@ -118,10 +119,17 @@ func exportEvents(path string, db *sql.DB, kind, q string, from, to int64) error
 	}
 	defer rows.Close()
 	return writeExport(path, func(f *os.File) error {
-		w := csv.NewWriter(f)
-		w.UseCRLF = true
-		if err = w.Write([]string{"\ufeff发生时间", "事件类型", "节点名称", "IP 地址", "开始时间", "持续时长", "详情"}); err != nil {
-			return err
+		out := bufio.NewWriter(f)
+		w := csv.NewWriter(out)
+		switch format {
+		case "csv":
+			w.UseCRLF = true
+			if err = w.Write([]string{"\ufeff发生时间", "事件类型", "节点名称", "IP 地址", "开始时间", "持续时长", "详情"}); err != nil {
+				return err
+			}
+		case "log":
+		default:
+			return fmt.Errorf("不支持的日志格式 %q", format)
 		}
 		for rows.Next() {
 			var raw []byte
@@ -132,7 +140,15 @@ func exportEvents(path string, db *sql.DB, kind, q string, from, to int64) error
 			if err = json.Unmarshal(raw, &ev); err != nil {
 				return err
 			}
-			record := []string{ev.At.Local().Format(stamp), labels[ev.Kind], ev.Name, ev.IP, ev.Start.Local().Format(stamp), ev.Duration.Round(time.Second).String(), ev.Detail}
+			at, start := ev.At.Local().Format(stamp), ev.Start.Local().Format(stamp)
+			duration := ev.Duration.Round(time.Second).String()
+			if format == "log" {
+				if _, err := fmt.Fprintf(out, "%s [%s] 节点=%q IP=%s 开始=%s 持续=%s 详情=%q\n", at, labels[ev.Kind], ev.Name, ev.IP, start, duration, ev.Detail); err != nil {
+					return err
+				}
+				continue
+			}
+			record := []string{at, labels[ev.Kind], ev.Name, ev.IP, start, duration, ev.Detail}
 			for i, v := range record {
 				if v != "" && strings.ContainsRune("=+-@\t\r\n", rune(v[0])) {
 					record[i] = "'" + v
@@ -146,6 +162,9 @@ func exportEvents(path string, db *sql.DB, kind, q string, from, to int64) error
 			return err
 		}
 		w.Flush()
-		return w.Error()
+		if err := w.Error(); err != nil {
+			return err
+		}
+		return out.Flush()
 	})
 }

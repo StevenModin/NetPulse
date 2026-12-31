@@ -582,21 +582,9 @@ func (a *Desktop) logs() {
 		}
 		return lo, hi, true
 	}
-	ui.Row().Style(bar).Children(func() {
-		heading("异常与断网日志")
-		spacer()
-		ui.Button("导出日志 CSV").OnClick(func() {
-			lo, hi, ok := bounds()
-			if !ok {
-				return
-			}
-			filter, keyword := kind.Peek(), q.Peek()
-			a.exportHistory("events.csv", "已导出符合筛选条件的全部事件", csvFilters, func(db *sql.DB, path string) error {
-				return exportEvents(path, db, filter, keyword, lo, hi)
-			})
-		})
-	})
+	confirmClear := ui.NewSignal(false)
 	load := func(filter string, page int) {
+		confirmClear.Set(false)
 		lo, hi, ok := bounds()
 		if !ok {
 			return
@@ -615,6 +603,41 @@ func (a *Desktop) logs() {
 		target.Set("")
 	}
 	refresh := func() { load(kind.Peek(), 1) }
+	export := func(format string, filters []mygo.FileFilter) {
+		confirmClear.Set(false)
+		lo, hi, ok := bounds()
+		if !ok {
+			return
+		}
+		filter, keyword := kind.Peek(), q.Peek()
+		a.exportHistory("events."+format, "已导出符合筛选条件的全部事件", filters, func(db *sql.DB, path string) error {
+			return exportEvents(path, db, filter, keyword, lo, hi, format)
+		})
+	}
+	ui.Row().Style(bar).Children(func() {
+		heading("异常与断网日志")
+		spacer()
+		ui.Button("导出 CSV").OnClick(func() { export("csv", csvFilters) })
+		ui.Button("导出 LOG").OnClick(func() { export("log", logFilters) })
+		ui.Button("清空日志").Style(pauseStyle, s.BorderWidth(0)).OnClick(func() { confirmClear.Set(true) })
+	})
+	ui.Show(confirmClear.Get, func() {
+		ui.Row().Style(bar).Children(func() {
+			ui.Text("将永久删除全部异常日志（含未筛选出的记录），影响报表断网统计。")
+			spacer()
+			ui.Button("取消").OnClick(func() { confirmClear.Set(false) })
+			ui.Button("确认清空全部").Style(pauseStyle, s.BorderWidth(0)).OnClick(func() {
+				confirmClear.Set(false)
+				if _, err := a.m.db.Exec("DELETE FROM events"); err != nil {
+					a.feedback(err, "")
+					return
+				}
+				data.Set(logPage{})
+				target.Set("")
+				a.feedback(nil, "已清空全部异常日志")
+			})
+		})
+	})
 	jump := func() {
 		n, err := strconv.Atoi(strings.TrimSpace(target.Peek()))
 		if err != nil || n < 1 || n > data.Peek().Pages {

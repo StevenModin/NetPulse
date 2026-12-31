@@ -30,9 +30,10 @@ func logEvent(kind, ip, detail string) {
 	slog.Log(context.Background(), level, labels[kind], "ip", ip, "detail", detail)
 }
 
+var logFilters = []mygo.FileFilter{{Name: "日志", Extensions: []string{"log"}}}
+
 func (a *Desktop) exportLogs() {
-	filters := []mygo.FileFilter{{Name: "日志", Extensions: []string{"log"}}}
-	a.exportHistory("NetPulse-"+time.Now().Format("2006-01-02")+".log", "运行日志已导出", filters, exportRuntime)
+	a.exportHistory("NetPulse-"+time.Now().Format("2006-01-02")+".log", "运行日志已导出", logFilters, exportRuntime)
 }
 
 // WAL 模式下，导出通过独立只读连接取得快照，不占用监控的写连接。

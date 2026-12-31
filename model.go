@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"net/netip"
-	"net/url"
 	"runtime"
 	"strconv"
 	"strings"
@@ -39,7 +38,7 @@ type Config struct {
 	PerCPU                                          bool
 	Webhooks                                        []endpoint
 	GatewayRetry                                    int
-	Gateway, Reports                                string
+	Gateway, Reports, LogLevel                      string
 }
 
 func preset(i int) Policy {
@@ -50,7 +49,7 @@ func preset(i int) Policy {
 	}[i]
 }
 func defaults() Config {
-	return Config{GatewayRetry: 1, Workers: 4, PerCPU: true, Window: 10, JitterDays: 90, EventDays: 365, LogDays: 7}
+	return Config{GatewayRetry: 1, Workers: 4, PerCPU: true, Window: 10, JitterDays: 90, EventDays: 365, LogDays: 7, LogLevel: "warning"}
 }
 
 const maxWorkers = 256
@@ -105,6 +104,9 @@ func (p Policy) valid() error {
 	return nil
 }
 func (c Config) valid() error {
+	if _, ok := logLevels[c.LogLevel]; !ok {
+		return fmt.Errorf("运行日志等级无效")
+	}
 	if c.Workers < 1 || c.Workers > 256 || c.Window < 0 || c.Window > 120 {
 		return fmt.Errorf("并发 1–256，聚合窗口 0–120 秒")
 	}
@@ -124,8 +126,7 @@ func (c Config) valid() error {
 	seen := map[string]bool{}
 	for i, hook := range c.Webhooks {
 		s := hook.URL
-		u, e := url.Parse(s)
-		if e != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || seen[s] {
+		if !hook.validURL() || seen[s] {
 			return fmt.Errorf("第 %d 个 Webhook 地址无效或重复", i+1)
 		}
 		seen[s] = true

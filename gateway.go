@@ -4,7 +4,7 @@ import (
 	"container/heap"
 	"database/sql"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 )
 
@@ -43,7 +43,7 @@ func (m *Monitor) fullScan() {
 func (m *Monitor) trackCoverage(now time.Time) {
 	if m.coverageID != 0 {
 		if _, err := m.db.Exec("UPDATE coverage SET stop=? WHERE id=?", now.UnixMilli(), m.coverageID); err != nil {
-			log.Print(err)
+			slog.Error(err.Error())
 		}
 		if !m.available() {
 			m.coverageID = 0
@@ -51,7 +51,7 @@ func (m *Monitor) trackCoverage(now time.Time) {
 	} else if m.available() {
 		res, err := m.db.Exec("INSERT INTO coverage(start,stop) VALUES(?,?)", now.UnixMilli(), now.UnixMilli())
 		if err != nil {
-			log.Print(err)
+			slog.Error(err.Error())
 			return
 		}
 		m.coverageID, _ = res.LastInsertId()
@@ -143,13 +143,14 @@ func (m *Monitor) gatewayEvent(now time.Time, kind string) error {
 		m.gate.since = time.Time{}
 		m.fullScan()
 	}
-	log.Print(labels[kind], " ", ev.Detail)
+	logEvent(kind, ev.IP, ev.Detail)
 	wake(m.notify)
 	return nil
 }
 
 func (m *Monitor) gatewayResult(r Result, now time.Time) {
 	g := &m.gate
+	slog.Debug("网关探测", "ip", m.cfg.Gateway, "rtt", r.RTT, "reason", r.Reason, "error", r.Err)
 	wasReady := g.ready
 	defer func() {
 		if wasReady != g.ready {
@@ -160,7 +161,7 @@ func (m *Monitor) gatewayResult(r Result, now time.Time) {
 	g.next = now.Add(time.Second)
 	if r.Err != nil {
 		if g.fault != r.Err.Error() {
-			log.Print("网关探测错误 ", r.Err)
+			slog.Error("网关探测错误", "error", r.Err)
 		}
 		g.fault = r.Err.Error()
 		g.ready = false
@@ -176,6 +177,7 @@ func (m *Monitor) gatewayResult(r Result, now time.Time) {
 		g.successes = 0
 		if g.since.IsZero() {
 			if g.failures == 0 {
+				slog.Warn("网关开始重试", "ip", m.cfg.Gateway, "reason", r.Reason)
 				g.firstFailure = now
 				m.epoch++
 			}
@@ -185,7 +187,7 @@ func (m *Monitor) gatewayResult(r Result, now time.Time) {
 				return
 			}
 			if err := m.gatewayEvent(now, gatewayDown); err != nil {
-				log.Print(err)
+				slog.Error(err.Error())
 				return
 			}
 		}
@@ -199,7 +201,7 @@ func (m *Monitor) gatewayResult(r Result, now time.Time) {
 			return
 		}
 		if err := m.gatewayEvent(now, gatewayUp); err != nil {
-			log.Print(err)
+			slog.Error(err.Error())
 			return
 		}
 	}

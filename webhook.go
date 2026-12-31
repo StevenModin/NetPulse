@@ -21,6 +21,11 @@ type endpoint struct {
 	Enabled     bool
 }
 
+func (d endpoint) validURL() bool {
+	u, err := url.Parse(d.URL)
+	return err == nil && u.Hostname() != "" && (u.Scheme == "http" || u.Scheme == "https")
+}
+
 func channelKey(prefix, address string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(prefix+address)))
 }

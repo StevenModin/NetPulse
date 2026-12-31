@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"fmt"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -9,10 +10,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 type Desktop struct {
+	dbPath        string
+	background    *sync.WaitGroup
 	setTheme      func(mygo.ThemeSource)
 	m             *Monitor
 	snap          *ui.Signal[*Snapshot]
@@ -230,6 +234,22 @@ func (a *Desktop) saveCSV(name, message string, write func(string) error) {
 	a.feedback(err, message)
 }
 
+func (a *Desktop) exportHistory(name, message string, filters []mygo.FileFilter, write func(*sql.DB, string) error) {
+	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{DefaultPath: name, Filters: filters})
+	if err != nil {
+		a.feedback(err, "")
+		return
+	}
+	if path == "" {
+		return
+	}
+	a.message.Set("正在导出日志…")
+	a.background.Go(func() {
+		err := readForExport(a.dbPath, path, write)
+		mygo.RunOnMain(func() { a.feedback(err, message) })
+	})
+}
+
 func (a *Desktop) importCSV() {
 	paths, e := mygo.Dialog.Open(mygo.OpenDialogOptions{Filters: csvFilters})
 	if e != nil {
@@ -317,7 +337,9 @@ func (a *Desktop) overview(manage bool) {
 		return rows
 	}, nil)
 	selected := ui.NewSignalFunc(map[string]bool{}, nil)
-	clearSelection := func() { selected.Set(map[string]bool{}) }
+	confirmDelete := ui.NewSignal(false)
+	setSelection := func(picks map[string]bool) { confirmDelete.Set(false); selected.Set(picks) }
+	clearSelection := func() { setSelection(map[string]bool{}) }
 	ui.Row().Style(bar).Children(func() {
 		if manage {
 			heading("节点管理")
@@ -399,10 +421,29 @@ func (a *Desktop) overview(manage bool) {
 				ui.Text(func() string {
 					return fmt.Sprintf("已选 %d / %d 个节点", len(selected.Get()), len(rows.Get()))
 				}).Style(s.TextColor(violetText))
-				ui.Button("清空选择").Disabled(empty).OnClick(clearSelection)
+				ui.Button("取消选择").Disabled(empty).OnClick(clearSelection)
 				spacer()
 				ui.PrimaryButton("启动探测").Disabled(empty).OnClick(func() { apply(true, "启动") })
 				ui.Button("关闭探测").Disabled(empty).OnClick(func() { apply(false, "关闭") })
+				ui.Button(func() string {
+					if confirmDelete.Get() {
+						return fmt.Sprintf("确认删除 %d 个节点", len(selected.Get()))
+					}
+					return "删除节点"
+				}).Style(pauseStyle, s.BorderWidth(0)).Disabled(empty).OnClick(func() {
+					if !confirmDelete.Peek() {
+						confirmDelete.Set(true)
+						return
+					}
+					picks := selected.Peek()
+					confirmDelete.Set(false)
+					if err := a.m.deleteNodes(picks); err != nil {
+						a.feedback(err, "")
+						return
+					}
+					clearSelection()
+					a.feedback(nil, fmt.Sprintf("已删除 %d 个节点", len(picks)))
+				})
 			})
 		}
 		ui.Show(func() bool { return len(a.snap.Get().Rows) == 0 }, func() { ui.Text("暂无节点，请在节点管理中新增或导入 CSV。").Style(muted) })
@@ -421,7 +462,7 @@ func (a *Desktop) overview(manage bool) {
 						} else {
 							delete(picks, r.IP)
 						}
-						selected.Set(picks)
+						setSelection(picks)
 					})
 					return
 				}
@@ -512,26 +553,25 @@ func (a *Desktop) overview(manage bool) {
 						picks[r.IP] = true
 					}
 				}
-				selected.Set(picks)
+				setSelection(picks)
 			})
 		})
 	})
 }
 func (a *Desktop) logs() {
-	heading("异常与断网日志")
 	q, from, to := ui.NewSignal(""), ui.NewSignal(""), ui.NewSignal("")
 	kind := ui.NewSignal("")
 	data := ui.NewSignalFunc(logPage{}, nil)
 	var table *ui.TableElement[Event, string]
 	target := ui.NewSignal("")
-	load := func(filter string, page int) {
+	bounds := func() (int64, int64, bool) {
 		lo, hi := int64(0), int64(1<<62)
 		for i, v := range []string{from.Peek(), to.Peek()} {
 			if v != "" {
 				d, e := time.ParseInLocation("2006-01-02", v, time.Local)
 				if e != nil {
 					a.message.Set("日期格式应为 YYYY-MM-DD")
-					return
+					return 0, 0, false
 				}
 				if i == 0 {
 					lo = d.Unix()
@@ -539,6 +579,27 @@ func (a *Desktop) logs() {
 					hi = d.AddDate(0, 0, 1).Unix()
 				}
 			}
+		}
+		return lo, hi, true
+	}
+	ui.Row().Style(bar).Children(func() {
+		heading("异常与断网日志")
+		spacer()
+		ui.Button("导出日志 CSV").OnClick(func() {
+			lo, hi, ok := bounds()
+			if !ok {
+				return
+			}
+			filter, keyword := kind.Peek(), q.Peek()
+			a.exportHistory("events.csv", "已导出符合筛选条件的全部事件", csvFilters, func(db *sql.DB, path string) error {
+				return exportEvents(path, db, filter, keyword, lo, hi)
+			})
+		})
+	})
+	load := func(filter string, page int) {
+		lo, hi, ok := bounds()
+		if !ok {
+			return
 		}
 		result, e := history(a.m.db, filter, q.Peek(), lo, hi, page)
 		if e != nil {

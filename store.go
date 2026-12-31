@@ -27,6 +27,8 @@ func openDB(path string) (*sql.DB, error) {
  CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS nodes(ip TEXT PRIMARY KEY,data TEXT NOT NULL,state TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS policies(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,data TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS runtime_logs(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,line TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS runtime_time ON runtime_logs(at);
  CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,ip TEXT,kind TEXT,at INTEGER,data TEXT);
  CREATE INDEX IF NOT EXISTS event_time ON events(at);
  CREATE INDEX IF NOT EXISTS event_kind ON events(kind,at);
@@ -103,6 +105,7 @@ func (m *Monitor) load() error {
 	if err = m.cfg.valid(); err != nil {
 		return err
 	}
+	m.level.Set(logLevels[m.cfg.LogLevel])
 	var start int64
 	if err = m.db.QueryRow("SELECT start FROM gateway_gaps WHERE stop IS NULL").Scan(&start); err == nil {
 		m.gate.since = time.UnixMilli(start)
@@ -166,6 +169,7 @@ func (m *Monitor) configure(c Config) error {
 	}
 	m.legacyGateways = ""
 	m.cfg = c
+	m.level.Set(logLevels[c.LogLevel])
 	if changed {
 		m.trackCoverage(now)
 	}
@@ -221,6 +225,44 @@ func (m *Monitor) change(old string, ns []Node) error {
 	}
 	wake(m.wake)
 	m.dirty = true
+	return nil
+}
+
+func (m *Monitor) deleteNodes(selected map[string]bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(selected) == 0 {
+		return fmt.Errorf("请选择要删除的节点")
+	}
+	err := transaction(m.db, func(tx *sql.Tx) error {
+		stmt, err := tx.Prepare("DELETE FROM nodes WHERE ip=?")
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for ip := range selected {
+			res, err := stmt.Exec(ip)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n != 1 || m.nodes[ip] == nil {
+				return fmt.Errorf("节点 %s 已不存在，请重新选择", ip)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for ip := range selected {
+		m.remove(ip)
+	}
+	m.dirty = true
+	wake(m.wake)
 	return nil
 }
 
@@ -298,7 +340,7 @@ type logPage struct {
 	Number, Pages, Total int
 }
 
-func history(db *sql.DB, kind, q string, from, to int64, page int) (logPage, error) {
+func eventFilter(kind, q string, from, to int64) (string, []any) {
 	filter := " FROM events WHERE at>=? AND at<?"
 	args := []any{from, to}
 	if kind != "" {
@@ -309,6 +351,11 @@ func history(db *sql.DB, kind, q string, from, to int64, page int) (logPage, err
 		filter += " AND instr(lower(data),lower(?))>0"
 		args = append(args, q)
 	}
+	return filter, args
+}
+
+func history(db *sql.DB, kind, q string, from, to int64, page int) (logPage, error) {
+	filter, args := eventFilter(kind, q, from, to)
 	var out logPage
 	// 计数和分页读取使用同一快照，避免新增或清理日志时页数与内容不一致。
 	err := transaction(db, func(tx *sql.Tx) error {
@@ -342,11 +389,15 @@ func history(db *sql.DB, kind, q string, from, to int64, page int) (logPage, err
 }
 func cleanup(db *sql.DB, c Config, now time.Time) error {
 	for _, q := range []struct {
-		cond string
-		days int
-	}{{"kind='JITTER'", c.JitterDays}, {"kind<>'JITTER'", c.EventDays}} {
+		table, cond string
+		days        int
+	}{
+		{"events", "kind='JITTER' AND ", c.JitterDays},
+		{"events", "kind<>'JITTER' AND ", c.EventDays},
+		{"runtime_logs", "", c.LogDays},
+	} {
 		for {
-			res, e := db.Exec("DELETE FROM events WHERE id IN (SELECT id FROM events WHERE "+q.cond+" AND at<? LIMIT 500)", now.AddDate(0, 0, -q.days).Unix())
+			res, e := db.Exec("DELETE FROM "+q.table+" WHERE id IN (SELECT id FROM "+q.table+" WHERE "+q.cond+"at<? LIMIT 500)", now.AddDate(0, 0, -q.days).Unix())
 			if e != nil {
 				return e
 			}

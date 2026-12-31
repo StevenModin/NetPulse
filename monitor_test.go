@@ -268,6 +268,23 @@ func TestBatchProbeRollback(t *testing.T) {
 	}
 }
 
+func TestBatchDeleteRollback(t *testing.T) {
+	m := testMonitor(t)
+	must(t, m.change("", []Node{{IP: "::1", Enabled: true}, {IP: "::2", Enabled: true}}))
+	_, err := m.db.Exec(`CREATE TRIGGER fail_delete BEFORE DELETE ON nodes
+		WHEN (SELECT count(*) FROM nodes)=1
+		BEGIN SELECT RAISE(ABORT,'second delete failed'); END`)
+	must(t, err)
+	if m.deleteNodes(map[string]bool{"::1": true, "::2": true}) == nil {
+		t.Fatal("删除失败应返回错误")
+	}
+	reloaded := &Monitor{db: m.db, nodes: map[string]*target{}}
+	must(t, reloaded.load())
+	if len(m.queue) != 2 || len(reloaded.queue) != 2 {
+		t.Fatal("删除失败应整批回滚")
+	}
+}
+
 func TestBatchProbeControls(t *testing.T) {
 	m := testMonitor(t)
 	custom, err := m.savePolicy(newPolicyID, "west-policy", preset(1))
@@ -339,6 +356,25 @@ func TestBatchProbeControls(t *testing.T) {
 	click("启动探测")
 	if len(m.queue) != 3 {
 		t.Fatal("未恢复探测")
+	}
+	click("全选当前结果")
+	click("删除节点")
+	click("选择 192.0.2.1")
+	click("删除节点")
+	if len(m.nodes) != 3 {
+		t.Fatal("改变选择后必须重新确认")
+	}
+	click("取消选择")
+	click("全选当前结果")
+	click("删除节点")
+	click("确认删除 2 个节点")
+	if len(m.nodes) != 1 || len(m.queue) != 1 || m.queue[0].Name != "east" {
+		t.Fatal("应只删除筛选结果")
+	}
+	reloaded = &Monitor{db: m.db, nodes: map[string]*target{}}
+	must(t, reloaded.load())
+	if len(reloaded.nodes) != 1 || reloaded.nodes["192.0.2.3"] == nil {
+		t.Fatal("删除未持久化")
 	}
 }
 

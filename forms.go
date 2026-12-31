@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 
 	s "github.com/egoist/mygo/style"
@@ -58,18 +59,67 @@ func (f form) policy() (Policy, error) {
 	return p, nil
 }
 
+type webhookResult struct {
+	message string
+	ok      bool
+}
+
 type webhookForm struct {
-	address, secret *ui.Signal[string]
-	enabled         *ui.Signal[bool]
+	address, secret  *ui.Signal[string]
+	enabled, pending *ui.Signal[bool]
+	result           *ui.Signal[webhookResult]
 }
 
 func newWebhookForm(d endpoint) webhookForm {
-	return webhookForm{ui.NewSignal(d.URL), ui.NewSignal(d.Secret), ui.NewSignal(d.Enabled)}
+	return webhookForm{
+		address: ui.NewSignal(d.URL), secret: ui.NewSignal(d.Secret), enabled: ui.NewSignal(d.Enabled),
+		pending: ui.NewSignal(false), result: ui.NewSignal(webhookResult{}),
+	}
+}
+
+func (h webhookForm) endpoint() endpoint {
+	return endpoint{URL: strings.TrimSpace(h.address.Peek()), Secret: strings.TrimSpace(h.secret.Peek()), Enabled: h.enabled.Peek()}
+}
+
+var webhookButtonSize = s.Of(s.Width(68), s.Height(32), s.PaddingX(6))
+
+func (h webhookForm) testButton(label string) {
+	ctx := ui.Current()
+	ui.Button(func() string {
+		if h.pending.Get() {
+			return "发送中…"
+		}
+		return "测试"
+	}).Label("测试 " + label).Style(webhookButtonSize).Disabled(h.pending).OnClick(func() {
+		d := h.endpoint()
+		if !d.validURL() {
+			h.result.Set(webhookResult{message: "请输入有效的 HTTP 或 HTTPS 地址"})
+			return
+		}
+		h.result.Set(webhookResult{})
+		h.pending.Set(true)
+		go func() {
+			err := post(context.Background(), d, appName+" · Webhook 测试", "这是一条测试消息，用于验证通知配置，无需处理。", false)
+			ctx.Post(func() {
+				h.pending.Set(false)
+				current := h.endpoint()
+				if current.URL != d.URL || current.Secret != d.Secret {
+					return
+				}
+				if err != nil {
+					h.result.Set(webhookResult{message: "测试失败 · " + err.Error()})
+					return
+				}
+				h.result.Set(webhookResult{message: "测试消息已发送", ok: true})
+			})
+		}()
+	})
 }
 
 func (a *Desktop) settings() {
 	c := a.m.config()
 	f := form{}
+	level := ui.NewSignal(c.LogLevel)
 	f.put("最大并发", c.workerText())
 	nums := []string{"聚合窗口 (秒)", "抖动保留 (天)", "其他事件保留 (天)", "运行日志保留 (天)"}
 	ptrs := []*int{&c.Window, &c.JitterDays, &c.EventDays, &c.LogDays}
@@ -106,11 +156,10 @@ func (a *Desktop) settings() {
 				}
 				*ptrs[i] = v
 			}
+			c.LogLevel = level.Peek()
 			c.Webhooks = nil
 			for _, h := range hooks {
-				c.Webhooks = append(c.Webhooks, endpoint{
-					URL: strings.TrimSpace(h.address.Peek()), Secret: strings.TrimSpace(h.secret.Peek()), Enabled: h.enabled.Peek(),
-				})
+				c.Webhooks = append(c.Webhooks, h.endpoint())
 			}
 			c.Gateway = f.get("接入网关")
 			interval, err := f.number("中断重试间隔 (分钟)")
@@ -137,6 +186,19 @@ func (a *Desktop) settings() {
 			for _, k := range nums {
 				f.field(k, "")
 			}
+			ui.Row().Style(bar).Children(func() {
+				cell("运行日志等级", 175)
+				ui.SelectNamed(level, func() []string { return []string{"error", "warning", "info", "debug"} }, strings.ToUpper).Label("运行日志等级").Style(s.Width(155))
+				ui.Button("导出运行日志").OnClick(a.exportLogs)
+			})
+			ui.Text(func() string {
+				return map[string]string{
+					"error":   "仅记录确认断网、网关中断和程序错误。",
+					"warning": "默认。另记录首次丢包进入重试、复检失败和通知发送失败。",
+					"info":    "另记录抖动、恢复、复检和持续断网提醒。",
+					"debug":   "逐次记录探测结果，日志量大，建议仅在排查时使用。",
+				}[level.Get()]
+			}).Style(muted)
 			a.gatewayFields(f)
 			heading("外部通知与报表")
 			f.field("定时报表", "08:30,17:30，留空关闭")
@@ -150,14 +212,26 @@ func (a *Desktop) settings() {
 			ui.DynamicOn(count.Get, func(n int) {
 				for i, h := range hooks[:n] {
 					label := fmt.Sprintf("Webhook %d", i+1)
+					clearResult := func() { h.result.Set(webhookResult{}) }
 					ui.Row().Style(bar).Children(func() {
 						ui.Switch(h.enabled, "启用").Label(label + " 启用")
-						ui.TextInput(h.address).Label(label + " 地址").Placeholder("Webhook 地址（HTTP 或 HTTPS）").Style(s.Grow(1))
-						ui.TextInput(h.secret).Password(true).Label(label + " 签名密钥").Placeholder("签名密钥（可选）").Style(s.Width(190))
-						ui.Button("删除").Label("删除 "+label).Style(pauseStyle, s.BorderWidth(0)).OnClick(func() {
+						ui.TextInput(h.address).OnChange(clearResult).Label(label + " 地址").Placeholder("Webhook 地址（HTTP 或 HTTPS）").Style(s.Grow(1))
+						ui.TextInput(h.secret).OnChange(clearResult).Password(true).Label(label + " 签名密钥").Placeholder("签名密钥（可选）").Style(s.Width(190))
+						h.testButton(label)
+						ui.Button("删除").Label("删除 "+label).Style(webhookButtonSize, pauseStyle, s.BorderWidth(0)).OnClick(func() {
 							hooks = append(hooks[:i], hooks[i+1:]...)
 							count.Set(len(hooks))
 						})
+					})
+					ui.DynamicOn(h.result.Get, func(r webhookResult) {
+						if r.message == "" {
+							return
+						}
+						color := colors[2]
+						if r.ok {
+							color = colors[0]
+						}
+						ui.Text(r.message).Style(s.TextColor(color))
 					})
 				}
 			})
@@ -258,7 +332,6 @@ func (a *Desktop) editor() {
 	f.put("IP 地址", n.IP)
 	f.put("应急接口", n.Port)
 	enabled := ui.NewSignal(n.Enabled)
-	confirm := ui.NewSignal(false)
 	binding := ui.NewSignal(strconv.FormatInt(n.PolicyID, 10))
 	creating := ui.NewSignal(false)
 	newForm := form{}
@@ -271,25 +344,6 @@ func (a *Desktop) editor() {
 			heading("编辑节点")
 		}
 		spacer()
-		if old != "" {
-			ui.Button(func() string {
-				if confirm.Get() {
-					return "确认删除"
-				}
-				return "删除节点"
-			}).OnClick(func() {
-				if !confirm.Peek() {
-					confirm.Set(true)
-					return
-				}
-				if e := a.m.change(old, nil); e != nil {
-					a.feedback(e, "")
-					return
-				}
-				a.nav(1)
-				a.feedback(nil, "节点已删除")
-			})
-		}
 		ui.Button("取消").OnClick(func() { a.nav(1) })
 		ui.PrimaryButton("保存节点").Disabled(creating).OnClick(func() {
 			id, err := strconv.ParseInt(binding.Peek(), 10, 64)

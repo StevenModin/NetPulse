@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 )
@@ -123,7 +123,7 @@ func (m *Monitor) dispatch(ctx context.Context, local func(string, string) error
 		c := m.config()
 		batches, e := pending(m.db, c, time.Now())
 		if e != nil {
-			log.Print(e)
+			slog.Error(e.Error())
 			timer.Reset(5 * time.Second)
 			continue
 		}
@@ -131,7 +131,7 @@ func (m *Monitor) dispatch(ctx context.Context, local func(string, string) error
 			var due sql.NullInt64
 			e = m.db.QueryRow("SELECT min(due+CASE WHEN attempt=0 AND kind NOT IN ('GATEWAY_DOWN','GATEWAY_UP','REPORT') THEN ? ELSE 0 END) FROM outbox", c.Window*1000).Scan(&due)
 			if e != nil {
-				log.Print(e)
+				slog.Error(e.Error())
 				timer.Reset(5 * time.Second)
 			} else if due.Valid {
 				timer.Reset(time.Until(time.UnixMilli(due.Int64)))
@@ -152,7 +152,7 @@ func (m *Monitor) dispatch(ctx context.Context, local func(string, string) error
 				if b.Kind == gatewayDown {
 					var exists bool
 					if err := m.db.QueryRow("SELECT EXISTS(SELECT 1 FROM outbox WHERE id=? AND kind=?)", b.IDs[0], gatewayDown).Scan(&exists); err != nil {
-						log.Print(err)
+						slog.Error(err.Error())
 						delay = time.Second
 						continue
 					}
@@ -166,10 +166,10 @@ func (m *Monitor) dispatch(ctx context.Context, local func(string, string) error
 				return
 			}
 			if e != nil {
-				log.Printf("%s 第 %d 次发送失败 %v", title, b.Attempt+1, e)
+				slog.Warn("通知发送失败", "title", title, "attempt", b.Attempt+1, "error", e)
 			}
 			if err := settle(m.db, b, e != nil); err != nil {
-				log.Print(err)
+				slog.Error(err.Error())
 				delay = 5 * time.Second
 			}
 		}

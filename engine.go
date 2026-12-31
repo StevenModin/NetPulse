@@ -6,7 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"hash/crc32"
-	"log"
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -44,6 +44,7 @@ type Monitor struct {
 	mu             sync.Mutex
 	db             *sql.DB
 	cfg            Config
+	level          slog.LevelVar
 	policies       map[int64]SavedPolicy
 	nodes          map[string]*target
 	queue          schedule
@@ -117,19 +118,25 @@ func (m *Monitor) commitResult(t *target, r Result, now time.Time) {
 	}
 	p := m.policy(t.Node)
 	s, ev := t.next(p, r, now)
+	if m.level.Level() == slog.LevelDebug {
+		slog.Debug("节点探测", "ip", t.IP, "rtt", r.RTT, "reason", r.Reason, "error", r.Err)
+	}
 	previousError := t.Error
 	t.Last, t.RTT, t.Error = now, r.RTT, r.Reason
 	if r.Err != nil {
 		t.Error = "探测错误 · " + r.Err.Error()
 		if previousError != t.Error {
-			log.Printf("%s %v", t.IP, r.Err)
+			slog.Error("节点探测错误", "ip", t.IP, "error", r.Err)
 		}
 	} else if s != t.State || ev.Kind != "" {
 		if err := m.save(t, s, ev); err != nil {
-			log.Print(err)
+			slog.Error(err.Error())
 			t.Error = "数据库写入失败"
 		} else {
 			t.State = s
+			if ev.Kind != "" {
+				logEvent(ev.Kind, t.IP, ev.Detail)
+			}
 			switch ev.Kind {
 			case outage, recovery, reminder:
 				wake(m.notify)

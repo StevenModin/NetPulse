@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	_ "embed"
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -105,4 +108,44 @@ func exportCSV(path string, rows []Row) error {
 	}
 	w.Flush()
 	return w.Error()
+}
+
+func exportEvents(path string, db *sql.DB, kind, q string, from, to int64) error {
+	filter, args := eventFilter(kind, q, from, to)
+	rows, err := db.Query("SELECT data"+filter+" ORDER BY at DESC,id DESC", args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	return writeExport(path, func(f *os.File) error {
+		w := csv.NewWriter(f)
+		w.UseCRLF = true
+		if err = w.Write([]string{"\ufeff发生时间", "事件类型", "节点名称", "IP 地址", "开始时间", "持续时长", "详情"}); err != nil {
+			return err
+		}
+		for rows.Next() {
+			var raw []byte
+			var ev Event
+			if err = rows.Scan(&raw); err != nil {
+				return err
+			}
+			if err = json.Unmarshal(raw, &ev); err != nil {
+				return err
+			}
+			record := []string{ev.At.Local().Format(stamp), labels[ev.Kind], ev.Name, ev.IP, ev.Start.Local().Format(stamp), ev.Duration.Round(time.Second).String(), ev.Detail}
+			for i, v := range record {
+				if v != "" && strings.ContainsRune("=+-@\t\r\n", rune(v[0])) {
+					record[i] = "'" + v
+				}
+			}
+			if err = w.Write(record); err != nil {
+				return err
+			}
+		}
+		if err = rows.Err(); err != nil {
+			return err
+		}
+		w.Flush()
+		return w.Error()
+	})
 }

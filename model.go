@@ -177,6 +177,7 @@ type Result struct {
 }
 type Event struct {
 	IP, Name, Port, Kind, Detail string
+	ReportStatus                 string `json:",omitempty"`
 	At, Start                    time.Time
 	Duration                     time.Duration
 }

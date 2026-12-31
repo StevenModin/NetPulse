@@ -126,7 +126,7 @@ func TestGatewayCycle(t *testing.T) {
 			reports = append(reports, msg)
 		}
 	}
-	if !recovered || len(reports) != 2 || !strings.Contains(reports[0], "状态未知") || !strings.Contains(reports[0], "50.00%") || !strings.Contains(reports[1], "75.00%") || !strings.Contains(reports[1], "15m0s") {
+	if !recovered || len(reports) != 2 || !strings.Contains(reports[0], "节点状态  未知（最后正常 ") || !strings.Contains(reports[0], "50.00%") || !strings.Contains(reports[1], "75.00%") || !strings.Contains(reports[1], "网关中断  1 次 · 累计 15m0s") {
 		t.Fatal(list)
 	}
 }

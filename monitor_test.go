@@ -658,6 +658,62 @@ func TestPool555(t *testing.T) {
 	}
 	t.Logf("完成 %d 个模拟节点，峰值并发 %d", count.Load(), peak.Load())
 }
+func TestCompactReport(t *testing.T) {
+	m := testMonitor(t)
+	now := time.Date(2026, 12, 31, 11, 30, 5, 0, time.Local)
+	c := defaults()
+	c.Reports = "11:30"
+	const ip = "192.0.2.1"
+	must(t, m.change("", []Node{{IP: ip, Enabled: true}}))
+	m.paused = false
+	m.trackCoverage(now.Add(-24 * time.Hour))
+	m.nodes[ip].Status, m.nodes[ip].Last = up, now
+	must(t, m.reportAt(now, c))
+	list, err := pending(m.db, c, now)
+	must(t, err)
+	if len(list) != 1 {
+		t.Fatal(list)
+	}
+	title, body := list[0].message()
+	if title != "监控报表 · 全部正常" || body != "12-30 11:30 → 12-31 11:30\n\n节点状态  1 / 1 正常\n断网事件  0 次\n监控覆盖  100.00%" {
+		t.Fatal(title, body)
+	}
+	must(t, settle(m.db, list[0], false))
+	for i := range 2 {
+		_, err := m.db.Exec("INSERT INTO events(ip,kind,at) VALUES(?,?,?)", ip, outage, now.Unix()+int64(i))
+		must(t, err)
+	}
+	m.nodes[ip].Status = down
+	next := now.Add(24 * time.Hour)
+	must(t, m.reportAt(next, c))
+	list, err = pending(m.db, c, next)
+	must(t, err)
+	if len(list) != 1 {
+		t.Fatal(list)
+	}
+	title, body = list[0].message()
+	if title != "监控报表 · 1 个节点异常" || body != "2026-12-31 11:30 → 2027-01-01 11:30\n\n节点状态  0 / 1 正常\n异常分布  断网 1\n断网事件  2 次 · 涉及 1 个节点\n监控覆盖  100.00%" {
+		t.Fatal(title, body)
+	}
+}
+
+func TestReportNodeSummary(t *testing.T) {
+	for _, tc := range []struct {
+		s              Snapshot
+		status, detail string
+	}{
+		{Snapshot{Enabled: 555, Counts: [4]int{550, 2, 2, 1}}, "5 个节点异常", "异常分布  断网 2 · 重试 2 · 复检 1"},
+		{Snapshot{Enabled: 2, Counts: [4]int{1}}, "1 个节点状态未知", "未知节点  1 个"},
+		{Snapshot{Enabled: 3, Counts: [4]int{1, 1}}, "1 个节点异常", "异常分布  重试 1\n未知节点  1 个"},
+		{Snapshot{}, "无启用节点", "节点状态  无启用节点"},
+	} {
+		status, detail := tc.s.reportNodes(true)
+		if status != tc.status || !strings.Contains(detail, tc.detail) {
+			t.Fatal(status, detail)
+		}
+	}
+}
+
 func TestReportAndRetry(t *testing.T) {
 	m := testMonitor(t)
 	c := defaults()
@@ -677,6 +733,10 @@ func TestReportAndRetry(t *testing.T) {
 	must(t, e)
 	if len(b) != 1 || b[0].Attempt != 1 {
 		t.Fatal(b)
+	}
+	title, body := b[0].message()
+	if title != "监控报表 · 延迟补发 · 已暂停" || !strings.Contains(body, "节点状态  未知") || !strings.Contains(body, "监控覆盖  0.00%") {
+		t.Fatal(title, body)
 	}
 }
 

@@ -72,10 +72,18 @@ func pending(db *sql.DB, c Config, now time.Time) ([]batch, error) {
 }
 func (b batch) message() (string, string) {
 	title := labels[b.Kind]
-	if b.Kind == report && b.Attempt > 0 {
-		return title + " · 延迟补发", b.Events[0].Detail + "\n此前投递失败，现补发原定时刻的快照"
+	if b.Kind == report {
+		ev := b.Events[0]
+		if b.Attempt > 0 {
+			title += " · 延迟补发"
+			ev.Detail += "\n此前投递失败，现补发原定时刻的快照"
+		}
+		if ev.ReportStatus != "" {
+			title += " · " + ev.ReportStatus
+		}
+		return title, ev.Detail
 	}
-	if b.Kind == report || b.Kind == gatewayDown || b.Kind == gatewayUp {
+	if b.Kind == gatewayDown || b.Kind == gatewayUp {
 		return title, b.Events[0].Detail
 	}
 	title += fmt.Sprintf(" · %d 个节点", len(b.Events))
@@ -176,6 +184,41 @@ func (m *Monitor) dispatch(ctx context.Context, local func(string, string) error
 		timer.Reset(delay)
 	}
 }
+func (s *Snapshot) reportNodes(available bool) (string, string) {
+	a := s.Counts
+	abnormal := a[1] + a[2] + a[3]
+	unknown := s.Enabled - a[0] - abnormal
+	status := "全部正常"
+	body := fmt.Sprintf("节点状态  %d / %d 正常", a[0], s.Enabled)
+	switch {
+	case !available:
+		status = s.Status
+		body = fmt.Sprintf("节点状态  未知（最后正常 %d / %d）", a[0], s.Enabled)
+	case s.Enabled == 0:
+		return "无启用节点", "节点状态  无启用节点"
+	case abnormal > 0:
+		status = fmt.Sprintf("%d 个节点异常", abnormal)
+	case unknown > 0:
+		status = fmt.Sprintf("%d 个节点状态未知", unknown)
+	}
+	var parts []string
+	add := func(name string, n int) {
+		if n > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", name, n))
+		}
+	}
+	add("断网", a[2])
+	add("重试", a[1])
+	add("复检", a[3])
+	if len(parts) > 0 {
+		body += "\n异常分布  " + strings.Join(parts, " · ")
+	}
+	if unknown > 0 {
+		body += fmt.Sprintf("\n未知节点  %d 个", unknown)
+	}
+	return status, body
+}
+
 func (m *Monitor) reportAt(now time.Time, c Config) error {
 	for _, v := range parts(c.Reports) {
 		if v != now.Format("15:04") {
@@ -203,8 +246,16 @@ func (m *Monitor) reportAt(now time.Time, c Config) error {
 			if e = tx.QueryRow("SELECT count(*),count(distinct ip) FROM events WHERE at>=? AND at<? AND kind='OUTAGE'", start, now.Unix()).Scan(&count, &affected); e != nil {
 				return e
 			}
-			a := snap.Counts
-			detail := fmt.Sprintf("%s 至 %s\n已确认断网 %d 次，涉及 %d 个节点", time.Unix(start, 0).Format(stamp), slot, count, affected)
+			begin := time.Unix(start, 0).In(now.Location())
+			layout := "01-02 15:04"
+			if begin.Year() != now.Year() {
+				layout = "2006-01-02 15:04"
+			}
+			status, nodes := snap.reportNodes(m.available())
+			detail := fmt.Sprintf("%s → %s\n\n%s\n断网事件  %d 次", begin.Format(layout), now.Format(layout), nodes, count)
+			if count > 0 {
+				detail += fmt.Sprintf(" · 涉及 %d 个节点", affected)
+			}
 			from, to := start*1000, now.UnixMilli()
 			var covered, gaps, lost int64
 			if e = tx.QueryRow("SELECT coalesce(sum(min(stop,?)-max(start,?)),0) FROM coverage WHERE start<? AND stop>?", to, from, to, from).Scan(&covered); e != nil {
@@ -214,24 +265,15 @@ func (m *Monitor) reportAt(now time.Time, c Config) error {
 				return e
 			}
 			if gaps > 0 {
-				detail += fmt.Sprintf("\n网关中断 %d 次，本期累计 %s", gaps, (time.Duration(lost) * time.Millisecond).Round(time.Second))
+				detail += fmt.Sprintf("\n网关中断  %d 次 · 累计 %s", gaps, (time.Duration(lost) * time.Millisecond).Round(time.Second))
 				if !m.gate.since.IsZero() && !snap.Paused {
-					detail += fmt.Sprintf("\n%s 自 %s 中断，已持续 %s", m.cfg.Gateway, m.gate.since.Format(stamp), now.Sub(m.gate.since).Round(time.Second))
+					detail += fmt.Sprintf("\n网关状态  %s 自 %s 中断，已持续 %s", m.cfg.Gateway, m.gate.since.Format(layout), now.Sub(m.gate.since).Round(time.Second))
 				} else if m.cfg.Gateway != "" && m.available() {
 					detail += "，当前正常"
 				}
 			}
-			if to > from && (covered < to-from || gaps > 0) {
-				detail += fmt.Sprintf("\n监控覆盖率 %.2f%%，未监控时段不计设备事件", 100*float64(covered)/float64(to-from))
-			}
-			if !m.available() {
-				detail += "\n" + snap.Status + "，当前设备状态未知，以下为最后已知状态"
-			}
-			detail += fmt.Sprintf("\n启用 %d · 正常 %d · 重试 %d · 断网 %d · 复检 %d", snap.Enabled, a[0], a[1], a[2], a[3])
-			if unknown := snap.Enabled - a[0] - a[1] - a[2] - a[3]; unknown > 0 {
-				detail += fmt.Sprintf(" · 未知 %d", unknown)
-			}
-			return enqueue(tx, c, Event{At: now, Kind: report, Detail: detail})
+			detail += fmt.Sprintf("\n监控覆盖  %.2f%%", 100*float64(covered)/float64(to-from))
+			return enqueue(tx, c, Event{At: now, Kind: report, ReportStatus: status, Detail: detail})
 		})
 	}
 	return nil
